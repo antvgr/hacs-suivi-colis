@@ -526,20 +526,31 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
         except Api17TrackError as err:
             _LOGGER.error("17track register error for %s: %s", tracking_number, err)
             return False
+        cainiao_data: dict | None = None
         if not registered:
-            # 17track does not know some AliExpress numbers ("Carrier cannot
-            # be detected"): Cainiao does. Not for any number found in an
-            # email, Cainiao answers even for a number that does not exist.
-            if source == PackageSource.MANUAL or carrier == CAINIAO_CARRIER:
-                _LOGGER.info(
-                    "17track rejected %s, tracking it through Cainiao",
+            # 17track does not know some AliExpress numbers: Cainiao may. Only
+            # a number Cainiao has events for is kept (it also answers, with
+            # no event, for a number that does not exist): unknown otherwise.
+            modules = await async_fetch_cainiao(
+                async_get_clientsession(self.hass),
+                [tracking_number],
+                cainiao_lang(self.hass.config.language),
+                self.cainiao_raw,
+            )
+            module = (modules or {}).get(tracking_number)
+            cainiao_data = parse_cainiao_module(module) if module else None
+            if not cainiao_data or not cainiao_data["events"]:
+                _LOGGER.warning(
+                    "Unknown tracking number %s: rejected by 17track, "
+                    "no event at Cainiao",
                     tracking_number,
                 )
-                tracker = TRACKER_CAINIAO
-                carrier = CAINIAO_CARRIER
-            else:
-                _LOGGER.error("Failed to register %s with 17track", tracking_number)
                 return False
+            _LOGGER.info(
+                "17track rejected %s, tracking it through Cainiao", tracking_number
+            )
+            tracker = TRACKER_CAINIAO
+            carrier = CAINIAO_CARRIER
 
         pkg = Package(
             tracking_number=tracking_number,
@@ -549,6 +560,8 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
             tracker=tracker,
             carrier_code=carrier_code,
         )
+        if cainiao_data is not None:
+            self._apply_track_data(pkg, cainiao_data, datetime.now())
         self.store.add_package(pkg)
         # Added back by hand: a later removal is remembered afresh
         self.store.forget_removed(tracking_number)

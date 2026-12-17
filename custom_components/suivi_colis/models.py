@@ -107,6 +107,9 @@ class Package:
     estimated_delivery_source: str = ""
     source: str = PackageSource.MANUAL
     archived: bool = False
+    # Service the package is tracked with: "17track", or "cainiao" for the
+    # AliExpress numbers 17track does not know
+    tracker: str = "17track"
 
     @property
     def display_name(self) -> str:
@@ -140,6 +143,7 @@ class Package:
             "estimated_delivery_source": self.estimated_delivery_source,
             "source": self.source,
             "archived": self.archived,
+            "tracker": self.tracker,
         }
 
     @classmethod
@@ -166,4 +170,5 @@ class Package:
             estimated_delivery_source=data.get("estimated_delivery_source", ""),
             source=data.get("source", PackageSource.MANUAL),
             archived=data.get("archived", False),
+            tracker=data.get("tracker", "17track"),
         )

@@ -37,6 +37,7 @@ from .const import (
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     EVENT_STATUS_CHANGED,
+    UNDETECTED_CARRIER_FALLBACKS,
     MB_ENABLED,
     MB_ID,
     MB_NAME,
@@ -503,10 +504,25 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
 
         # Register with 17track
         tracker = "17track"
+        carrier_code: int | None = None
         try:
             registered = await self.api_client.register_package(
                 tracking_number, carrier
             )
+            # Carriers 17track cannot detect from the number alone
+            for pattern, code, name in UNDETECTED_CARRIER_FALLBACKS:
+                if registered:
+                    break
+                if pattern.match(tracking_number):
+                    registered = await self.api_client.register_package(
+                        tracking_number, carrier_code=code
+                    )
+                    if registered:
+                        _LOGGER.info(
+                            "%s registered on 17track with carrier %s",
+                            tracking_number, code,
+                        )
+                        carrier, carrier_code = name, code
         except Api17TrackError as err:
             _LOGGER.error("17track register error for %s: %s", tracking_number, err)
             return False
@@ -531,6 +547,7 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
             friendly_name=friendly_name,
             source=source,
             tracker=tracker,
+            carrier_code=carrier_code,
         )
         self.store.add_package(pkg)
         # Added back by hand: a later removal is remembered afresh

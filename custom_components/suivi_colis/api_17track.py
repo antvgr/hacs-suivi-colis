@@ -171,10 +171,17 @@ class Api17TrackClient:
             )
         return result.get("data", {})
 
-    async def register_package(self, tracking_number: str, carrier: str = "") -> bool:
-        """Register a tracking number. Consumes 1 quota."""
+    async def register_package(
+        self, tracking_number: str, carrier: str = "", carrier_code: int | None = None
+    ) -> bool:
+        """Register a tracking number. Consumes 1 quota.
+
+        ``carrier_code`` forces a 17track carrier code: no auto-detection retry.
+        """
         item: dict[str, Any] = {"number": tracking_number}
-        carrier_code = CARRIER_17TRACK_CODE.get(carrier)
+        forced = carrier_code is not None
+        if not forced:
+            carrier_code = CARRIER_17TRACK_CODE.get(carrier)
         if carrier_code:
             item["carrier"] = carrier_code
         if self.lang:
@@ -205,14 +212,17 @@ class Api17TrackClient:
                         f"17track quota exhausted ({error_code}): {error_msg}"
                     )
                 # If rejected with a carrier code, retry without it (let 17track auto-detect)
-                if carrier_code:
+                if carrier_code and not forced:
                     _LOGGER.info(
                         "17track rejected %s with carrier %s (%s), retrying without carrier",
                         tracking_number, carrier, error_msg,
                     )
                     return await self.register_package(tracking_number, carrier="")
                 _LOGGER.warning(
-                    "17track rejected %s: %s", tracking_number, error_msg
+                    "17track rejected %s%s: %s",
+                    tracking_number,
+                    f" with carrier {carrier_code}" if forced else "",
+                    error_msg,
                 )
                 return False
 

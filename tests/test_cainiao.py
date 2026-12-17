@@ -259,3 +259,26 @@ def test_tracker_stored():
     old = pkg.to_dict()
     del old["tracker"]
     assert Package.from_dict(old).tracker == "17track"
+
+
+async def test_fr_number_registered_with_amazon_shipping_fr(hass):
+    """17track does not detect "FR" + 10 digits: Amazon Shipping (FR) is tried."""
+    coord, store = _add_coord(hass)
+    coord.api_client.register_package = AsyncMock(side_effect=[False, True])
+
+    assert await coord.add_package("FR3310499287")
+
+    calls = coord.api_client.register_package.await_args_list
+    assert calls[1].args == ("FR3310499287",) and calls[1].kwargs == {"carrier_code": 101001}
+    pkg = store.add_package.call_args[0][0]
+    assert pkg.tracker == "17track"
+    assert pkg.carrier == "amazon" and pkg.carrier_code == 101001
+
+
+async def test_other_numbers_skip_the_amazon_fallback(hass):
+    coord, store = _add_coord(hass)
+
+    assert await coord.add_package("LP00123456789012")
+
+    assert coord.api_client.register_package.await_count == 1
+    assert store.add_package.call_args[0][0].tracker == TRACKER_CAINIAO

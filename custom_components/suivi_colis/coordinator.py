@@ -12,11 +12,21 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .api_17track import Api17TrackClient, Api17TrackError, Api17TrackRateLimited
+from .cainiao import (
+    CAINIAO_CARRIER,
+    CAINIAO_INTERVAL,
+    TRACKER_CAINIAO,
+    async_fetch as async_fetch_cainiao,
+    cainiao_lang,
+    is_cainiao_candidate,
+    parse_module as parse_cainiao_module,
+)
 from .carrier_detect import detect_carrier_from_number
 from .const import (
     CONF_ARCHIVE_AFTER_DAYS,
@@ -27,6 +37,7 @@ from .const import (
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     EVENT_STATUS_CHANGED,
+    UNDETECTED_CARRIER_FALLBACKS,
     MB_ENABLED,
     MB_ID,
     MB_NAME,
@@ -91,6 +102,9 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
         self._laposte_pending: set[str] = set()
         # Last raw La Poste answer per package, for the diagnostics
         self.laposte_raw: dict[str, Any] = {}
+        # Cainiao (AliExpress numbers 17track does not know)
+        self._last_cainiao_poll: datetime | None = None
+        self.cainiao_raw: dict[str, Any] = {}
 
     @property
     def mailboxes(self) -> list[dict]:
@@ -125,8 +139,9 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
             await self._check_emails()
             self._last_email_check = datetime.now()
 
-        # 2. Update active packages via 17track
+        # 2. Update active packages via 17track, then Cainiao
         await self._update_tracking()
+        await self._update_cainiao()
 
         # 2b. Quota left on the 17track account
         await self._update_quota()
@@ -146,7 +161,8 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
         active = {
             k: v
             for k, v in self.store.active_packages.items()
-            if v.status != PackageStatus.DELIVERED or v.last_updated is None
+            if (v.status != PackageStatus.DELIVERED or v.last_updated is None)
+            and v.tracker != TRACKER_CAINIAO
         }
 
         if not active:
@@ -169,6 +185,56 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
                 self._apply_track_data(pkg, data, now)
 
         await self._update_laposte_estimates()
+
+    async def _update_cainiao(self, force: bool = False) -> None:
+        """Ask Cainiao about the AliExpress packages 17track has nothing for.
+
+        A package tracked by 17track switches to Cainiao as soon as Cainiao
+        has events for it. At most once per CAINIAO_INTERVAL (Alibaba
+        throttles unusual traffic), except for a package just added.
+        """
+        candidates = [
+            pkg
+            for pkg in self.store.active_packages.values()
+            if (pkg.status != PackageStatus.DELIVERED or pkg.last_updated is None)
+            and is_cainiao_candidate(pkg)
+        ]
+        if not candidates:
+            return
+        now = datetime.now()
+        waiting = any(
+            p.tracker == TRACKER_CAINIAO and p.last_updated is None for p in candidates
+        )
+        if (
+            not force
+            and not waiting
+            and self._last_cainiao_poll is not None
+            and now - self._last_cainiao_poll < CAINIAO_INTERVAL
+        ):
+            return
+        self._last_cainiao_poll = now
+        modules = await async_fetch_cainiao(
+            async_get_clientsession(self.hass),
+            [p.tracking_number for p in candidates],
+            cainiao_lang(self.hass.config.language),
+            self.cainiao_raw,
+        )
+        if modules is None:
+            return
+        for pkg in candidates:
+            module = modules.get(pkg.tracking_number)
+            if module is None:
+                continue
+            data = parse_cainiao_module(module)
+            if pkg.tracker != TRACKER_CAINIAO:
+                if not data["events"]:
+                    continue  # nothing more than 17track
+                _LOGGER.info(
+                    "%s unknown to 17track, now tracked through Cainiao",
+                    pkg.display_name,
+                )
+                pkg.tracker = TRACKER_CAINIAO
+            self._apply_track_data(pkg, data, now)
 
     async def _update_laposte_estimates(self) -> None:
         """Ask La Poste for the delivery slot of the packages 17track announced.
@@ -398,13 +464,14 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
                 to_remove.append(pkg.tracking_number)
 
         for number in to_remove:
-            self.store.remove_package(number)
+            pkg = self.store.remove_package(number)
             self.store.mark_removed(number)
             self._remove_entity(number)
-            try:
-                await self.api_client.stop_tracking(number)
-            except Api17TrackError as err:
-                _LOGGER.warning("Failed to stop 17track for %s: %s", number, err)
+            if pkg is not None and pkg.tracker != TRACKER_CAINIAO:
+                try:
+                    await self.api_client.stop_tracking(number)
+                except Api17TrackError as err:
+                    _LOGGER.warning("Failed to stop 17track for %s: %s", number, err)
             _LOGGER.info("Auto-removed delivered package %s", number)
 
     async def add_package(
@@ -436,23 +503,65 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
             carrier = detect_carrier_from_number(tracking_number)
 
         # Register with 17track
+        tracker = "17track"
+        carrier_code: int | None = None
         try:
             registered = await self.api_client.register_package(
                 tracking_number, carrier
             )
-            if not registered:
-                _LOGGER.error("Failed to register %s with 17track", tracking_number)
-                return False
+            # Carriers 17track cannot detect from the number alone
+            for pattern, code, name in UNDETECTED_CARRIER_FALLBACKS:
+                if registered:
+                    break
+                if pattern.match(tracking_number):
+                    registered = await self.api_client.register_package(
+                        tracking_number, carrier_code=code
+                    )
+                    if registered:
+                        _LOGGER.info(
+                            "%s registered on 17track with carrier %s",
+                            tracking_number, code,
+                        )
+                        carrier, carrier_code = name, code
         except Api17TrackError as err:
             _LOGGER.error("17track register error for %s: %s", tracking_number, err)
             return False
+        cainiao_data: dict | None = None
+        if not registered:
+            # 17track does not know some AliExpress numbers: Cainiao may. Only
+            # a number Cainiao has events for is kept (it also answers, with
+            # no event, for a number that does not exist): unknown otherwise.
+            modules = await async_fetch_cainiao(
+                async_get_clientsession(self.hass),
+                [tracking_number],
+                cainiao_lang(self.hass.config.language),
+                self.cainiao_raw,
+            )
+            module = (modules or {}).get(tracking_number)
+            cainiao_data = parse_cainiao_module(module) if module else None
+            if not cainiao_data or not cainiao_data["events"]:
+                _LOGGER.warning(
+                    "Unknown tracking number %s: rejected by 17track, "
+                    "no event at Cainiao",
+                    tracking_number,
+                )
+                return False
+            _LOGGER.info(
+                "17track rejected %s, tracking it through Cainiao", tracking_number
+            )
+            tracker = TRACKER_CAINIAO
+            carrier = CAINIAO_CARRIER
 
         pkg = Package(
             tracking_number=tracking_number,
             carrier=carrier,
             friendly_name=friendly_name,
             source=source,
+            tracker=tracker,
+            carrier_code=carrier_code,
         )
+        if cainiao_data is not None:
+            self._apply_track_data(pkg, cainiao_data, datetime.now())
         self.store.add_package(pkg)
         # Added back by hand: a later removal is remembered afresh
         self.store.forget_removed(tracking_number)
@@ -508,10 +617,13 @@ class SuiviColisCoordinator(DataUpdateCoordinator[dict[str, Package]]):
         # Do not import it again from an email still in the search window
         self.store.mark_removed(tracking_number)
 
-        try:
-            await self.api_client.stop_tracking(tracking_number)
-        except Api17TrackError as err:
-            _LOGGER.warning("Failed to stop 17track for %s: %s", tracking_number, err)
+        if pkg.tracker != TRACKER_CAINIAO:
+            try:
+                await self.api_client.stop_tracking(tracking_number)
+            except Api17TrackError as err:
+                _LOGGER.warning(
+                    "Failed to stop 17track for %s: %s", tracking_number, err
+                )
 
         self._remove_entity(tracking_number)
         await self.store.async_save()

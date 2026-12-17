@@ -189,6 +189,14 @@ CARRIER_17TRACK_CODE = {
     "vintedgo": 101020,
 }
 
+# Carriers 17track cannot detect from the number alone, tried in turn when its
+# auto-detection fails: (number pattern, 17track code, carrier name).
+# "FR" + 10 digits: Amazon Shipping France, used among others by AliExpress
+# ("AliExpress International (Netherlands) B.V. ... livré par Amazon Shipping")
+UNDETECTED_CARRIER_FALLBACKS: list[tuple[re.Pattern, int, str]] = [
+    (re.compile(r"^FR\d{10}$"), 101001, "amazon"),  # Amazon Shipping (FR)
+]
+
 # Choices of the change_carrier service: option -> (17track code, carrier name)
 # Codes from https://res.17track.net/asset/carrier/info/apicarrier.all.json
 CHANGE_CARRIER_OPTIONS: dict[str, tuple[int, str]] = {

@@ -223,3 +223,15 @@ def test_parse_time_accepts_carrier_formats():
     assert _parse_time("2026/11/20 10:00").hour == 10
     assert _parse_time("2026-11-20T10:00:00+01:00").utcoffset().total_seconds() == 3600
     assert _parse_time("not a date") is None and _parse_time(None) is None
+
+
+
+async def test_register_with_forced_code_does_not_retry():
+    """A forced carrier code rejected by 17track: no auto-detection retry."""
+    c = Api17TrackClient(None, "k")
+    c._request = AsyncMock(return_value={"code": 0, "data": {"accepted": [], "rejected": [
+        {"number": "FR3310499287", "error": {"code": -18019903,
+                                             "message": "Carrier cannot be detected."}}]}})
+    assert not await c.register_package("FR3310499287", carrier_code=101001)
+    c._request.assert_awaited_once()
+    assert c._request.call_args.args[1] == [{"number": "FR3310499287", "carrier": 101001}]

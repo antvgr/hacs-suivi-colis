@@ -109,7 +109,12 @@ Un capteur par colis en cours, nommé d'après le nom que vous lui avez donné, 
   - `info_text`, `location` ;
   - `estimated_delivery_from` / `estimated_delivery_to`, `delivered_at` ; ils viennent de 17track ; pour un colis Colissimo / La Poste, quand 17track annonce une date de livraison (ou que le colis part en livraison), le créneau horaire est demandé une fois à La Poste (`estimated_delivery_source: La Poste`) ;
   - `events` : l'historique, qui n'est pas enregistré dans la base de données pour ne pas la faire grossir ;
-  - `tracking_stopped` : 17track a arrêté le suivi.
+  - `tracking_stopped` : 17track a arrêté le suivi ;
+  - `tracker` : service qui suit le colis, `17track` ou `cainiao` (voir ci-dessous).
+
+**Numéros que 17track ne reconnaît pas** : les numéros « FR » suivi de 10 chiffres (Amazon Shipping France, utilisé notamment par AliExpress) sont refusés par la détection automatique de 17track (« Carrier cannot be detected ») : ils sont alors enregistrés avec le transporteur Amazon Shipping (FR).
+
+**Colis AliExpress inconnus de 17track** : certains numéros AliExpress sont refusés par 17track ou restent introuvables. Ils sont alors suivis directement auprès de Cainiao, le réseau logistique d'AliExpress (`tracker: cainiao`) : au plus une fois par heure, en une seule requête pour tous ces colis. Un numéro que 17track refuse n'est gardé que si Cainiao a déjà des événements pour lui ; sinon il est refusé comme inconnu. Un colis AliExpress suivi par 17track mais introuvable passe sur Cainiao dès que Cainiao a des événements pour lui.
 
 Un colis livré est archivé (et son capteur retiré) après le délai choisi dans les paramètres.
 

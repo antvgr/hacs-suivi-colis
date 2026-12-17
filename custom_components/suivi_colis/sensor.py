@@ -159,6 +159,7 @@ class SuiviColisSensor(CoordinatorEntity[SuiviColisCoordinator], SensorEntity):
             "info_text": pkg.info_text,
             "location": pkg.location,
             "source": pkg.source,
+            "tracker": pkg.tracker,
             "added_at": pkg.added_at.isoformat() if pkg.added_at else None,
             "last_updated": pkg.last_updated.isoformat() if pkg.last_updated else None,
             "delivered_at": pkg.delivered_at.isoformat() if pkg.delivered_at else None,

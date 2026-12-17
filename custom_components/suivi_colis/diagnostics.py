@@ -30,4 +30,6 @@ async def async_get_config_entry_diagnostics(
         "raw_17track": coordinator.api_client.last_raw,
         # Raw La Poste suivi-unifie answers (Colissimo delivery slot)
         "raw_laposte": coordinator.laposte_raw,
+        # Raw Cainiao answers (AliExpress numbers 17track does not know)
+        "raw_cainiao": coordinator.cainiao_raw,
     }

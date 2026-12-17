@@ -1,5 +1,31 @@
 # Changelog
 
+## v1.4.4 — 2026-12-17
+
+### Track numbers 17track cannot detect (Amazon Shipping FR, Cainiao) ([#10](https://github.com/antvgr/hacs-suivi-colis/pull/10))
+
+#### Summary
+
+Some AliExpress numbers could not be tracked: 17track rejected them with "Carrier cannot be detected" (e.g. `FR3310499287`, shipped by Amazon Shipping France).
+
+When adding a package, the integration now tries in order:
+
+1. 17track auto-detection.
+2. For "FR" + 10 digit numbers: 17track with **Amazon Shipping (FR)** (code 101001).
+3. **Cainiao** (public tracking service used by global.cainiao.com): the package is kept only if Cainiao already has events for it, and is then tracked there (`tracker: cainiao`).
+4. Otherwise the number is rejected as unknown.
+
+Also:
+- A Cainiao / AliExpress package tracked by 17track but not found switches to Cainiao as soon as Cainiao has events for it.
+- Cainiao is polled at most hourly, in one batched request (Alibaba throttles unusual traffic); estimate from `globalEtaInfo` (`estimated_delivery_source: Cainiao`).
+- New `tracker` sensor attribute, raw Cainiao answers in the diagnostics, no 17track stop call for Cainiao packages.
+- README updated.
+
+---
+
+**Mise à jour** : HACS → Suivi de Colis → Mettre à jour, puis redémarrer Home Assistant et recharger la page du navigateur pour obtenir la nouvelle carte.
+**Toutes les modifications** : https://github.com/antvgr/hacs-suivi-colis/compare/v1.4.3...v1.4.4
+
 ## v1.4.3 — 2026-11-22
 
 ### ci(release): commit et tag poussés ensemble, reprise d'une release inachevée ([#8](https://github.com/antvgr/hacs-suivi-colis/pull/8))
